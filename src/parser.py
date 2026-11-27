@@ -1,9 +1,17 @@
 import re
+import os
+import time
+import requests
+from dotenv import load_dotenv
 from bs4 import BeautifulSoup, Comment, Tag
 from bs4.element import NavigableString
 from functools import lru_cache
 from urllib.parse import urljoin
 from dataclasses import dataclass, field
+
+load_dotenv()
+MY_NAME = os.getenv("MY_NAME")
+MY_EMAIL = os.getenv("MY_EMAIL")
 
 import warnings
 from bs4 import XMLParsedAsHTMLWarning
@@ -310,7 +318,7 @@ def merge_pages(blocks: list[Block]):
             pb = True
             continue
         if (pb and b.kind == 'para' and out and out[-1].kind == "para" and b.text[:1].islower() and not out[-1].text.rstrip().endswith((".", ":", ";", "?", "!", '"'))):
-            out[-1].text = " " + b.text
+            out[-1].text += " " + b.text
         else:
             out.append(b)
 
@@ -378,31 +386,54 @@ def extract_exhibits(soup: BeautifulSoup, base_url):
             absolute_url = urljoin(base_url, a['href'])
             if not absolute_url.lower().split('?')[0].endswith((".htm", ".html")):
                 continue
-
-            is_duplicate_url = absolute_url in seen_urls
+            if absolute_url in seen_urls:
+                continue
+    
 
             seen_urls.add(absolute_url)
 
             seen_refs.add(ref)
+
+            #  add a line to check which only passes 3. 4. and 10.
             out.append({
                 "exhibit_reference": ref,
                 "agreement_name": norm(a.get_text()),
                 "url": absolute_url,
-                "requires_download": not is_duplicate_url
             })
 
     return out
 
+def get_exhibits_block(html_content):
+    pass
 
 
-
-
-def proces_exhibits(html_content, base_url):
+def process_exhibits(html_content: str, base_url: str)-> list | None:
     soup = BeautifulSoup(html_content, "lxml")
     exhibits_metadata = extract_exhibits(soup, base_url=base_url)
-    
+    agreement_blocks = []
+    for ex in exhibits_metadata:
+        url = ex['url']
 
+        try:
+            time.sleep(0.15)
+            headers = {"User-Agent":f"{MY_NAME} {MY_EMAIL}"}
+            response = requests.get(url=url, headers=headers, timeout=30.0)
+            response.raise_for_status()
+            exhibit_html = response.text
+        except Exception:
+            continue
 
+        blocks = get_exhibits_block(exhibit_html)
+        if not blocks:
+            continue
+        data = {
+            "exhibit_reference": ex["exhibit_reference"],
+            "agreement_name": ex["agreement_name"],
+            "blocks": blocks
+        }
+
+        agreement_blocks.append(data)
+    return agreement_blocks
 
 def section_markdown(blocks: list[Block]):
     return "\n\n".join(("#" * b.level + " " + b.text) if b.kind == "heading" else b.text for b in blocks)
