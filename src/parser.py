@@ -1,6 +1,7 @@
 import re
 import os
 import time
+import logging
 import requests
 from dotenv import load_dotenv
 from bs4 import BeautifulSoup, Comment, Tag
@@ -12,11 +13,12 @@ from dataclasses import dataclass, field
 load_dotenv()
 MY_NAME = os.getenv("MY_NAME")
 MY_EMAIL = os.getenv("MY_EMAIL")
+assert MY_EMAIL is not None and MY_NAME is not None
 
 import warnings
 from bs4 import XMLParsedAsHTMLWarning
 warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
-
+log = logging.getLogger(__name__)
 
 HIDDEN_RE = re.compile(r"display\s*:\s*none", re.I)
 PART_RE = re.compile(r"^part\s+([ivx]+)\b", re.I)
@@ -25,7 +27,10 @@ BULLET_RE = re.compile(r"^[•▪◦]\s*")
 YEAR_RE = re.compile(r"^(19|20)\d{2}$")
 W_RE = re.compile(r"font-weight\s*:\s*(\w+)")
 S_RE = re.compile(r"font-style\s*:\s*(\w+)")
-FOOTER_RE = re.compile(r"^(?:.{0,80}\|\s*\d{4}\s+Form\s+(?:10|8)-[KQ]\s*\|\s*\d+\s*|\d{1,4}\.?|table\s+of\s+contents)$", re.I)
+FOOTER_RE = re.compile(r"^(?:.{0,80}\|\s*\d{4}\s+Form\s+(?:10|8)-[KQ]\s*\|\s*\d+\s*|table\s+of\s+contents)$", re.I)
+PAGENUM_RE = re.compile(r"^(?:page\s+)?-?\s*\d{1,4}\s*-?$", re.I)
+ARTICLE_RE = re.compile(r"^article\s+[IVXLC\d]+\b", re.I)
+SECTION_RE = re.compile(r"^(section\s+\d|\d{1,2}(\.\d{1,2})*\.?\s+[A-Z])", re.I)
 NUM_RE = re.compile(
     r"^\(?\$?\s*\d{1,3}(,\d{3})+(\.\d+)?\)?%?$"   
     r"|^\(?\$?\s*\d+\.\d+\)?%?$"                 
@@ -54,7 +59,7 @@ def norm(s: str) -> str:
 # ---------------------------------------------------------------- 
 def prepare(html: str) -> BeautifulSoup:
     soup = BeautifulSoup(html, 'lxml')
-    for t in soup.find_all(['script', 'style', 'title', 'img', 'nonscript']):
+    for t in soup.find_all(['script', 'style', 'title', 'img', 'noscript']):
         t.decompose()
 
     for t in soup.find_all(style=HIDDEN_RE):
@@ -152,6 +157,18 @@ def classify(text, flags):
         return 4 
     return 0
 
+def contract_level(text):
+    if len(text) > 120:
+        return 0
+
+    if ARTICLE_RE.match(text):
+        return 2
+    if SECTION_RE.match(text):
+        return 3
+    if text.isupper() and len(text) < 100:
+        return 2
+    return 0
+    
 # ---------------------------------------------------------------- 
 def is_num(c):
     return c in DASH or (bool(NUM_RE.match(c)) and not YEAR_RE.match(c))
@@ -215,10 +232,11 @@ def markdown_table(header: list[str], body:list[list[str]]):
 
 # ---------------------------------------------------------------- 
 class Walker:
-    def __init__(self, targets: dict) -> None:
+    def __init__(self, targets: dict, contract: bool) -> None:
         self.t = targets
         self.buf = []
         self.out = []
+        self.contract = contract
 
     def anchor(self, n, deep=True):
         for n in ([n] + n.find_all(True) if deep else [n]):
@@ -273,8 +291,12 @@ class Walker:
         text = norm("".join(t for t, _, _ in runs))
         if not text or FOOTER_RE.match(text):
             return
+
+        if not self.contract and PAGENUM_RE.match(text):
+            return
+        
         flags = [(b, i) for t, b, i in runs if t.strip() and t.strip() not in("®", "™", "℠", "©")]
-        if lvl := classify(text, flags):
+        if (lvl := classify(text, flags) or (contract_level(text=text) if self.contract else 0)):
             self.out.append(Block("heading", text, level=lvl))
             return
         if BULLET_RE.match(text):
@@ -330,7 +352,7 @@ def parse_filing(html: str):
     soup = prepare(html)
     toc = read_toc(soup)
     targets = {t: (p, i) for p, i, t in toc}
-    w = Walker(targets=targets)
+    w = Walker(targets=targets, contract=False)
     w.walk(soup.body or soup)
     w.flush()
     sections = {}
@@ -349,6 +371,9 @@ def parse_filing(html: str):
     return sections    
 
 # ---------------------------------------------------------------- 
+def build_base_url(filing):
+    acc = filing.accession_no.replace("-", "")
+    return f"https://www.sec.gov/Archives/edgar/data/{int(filing.cik)}/{acc}/"
 
 def exhibit_tables(soup: BeautifulSoup)->list:
     found = []
@@ -364,7 +389,6 @@ def exhibit_tables(soup: BeautifulSoup)->list:
 def extract_exhibits(soup: BeautifulSoup, base_url):
     out = []
     seen_refs = set()
-    seen_urls = set()
     for table in exhibit_tables(soup=soup):
         for tr in table.find_all("tr"):
             tds = tr.find_all("td")
@@ -372,13 +396,15 @@ def extract_exhibits(soup: BeautifulSoup, base_url):
                 continue
 
             a = tr.find("a", href=True)
-            if not tds or not a or a["href"].startswith("#"):
+            if not a or a["href"].startswith("#"):
                 continue
 
             no = norm(tds[0].get_text(""))
             if not EXH_NO.match(no):
                 continue
+
             ref = no.rstrip("*")
+
 
             if ref in seen_refs:
                 continue
@@ -386,15 +412,9 @@ def extract_exhibits(soup: BeautifulSoup, base_url):
             absolute_url = urljoin(base_url, a['href'])
             if not absolute_url.lower().split('?')[0].endswith((".htm", ".html")):
                 continue
-            if absolute_url in seen_urls:
-                continue
-    
-
-            seen_urls.add(absolute_url)
 
             seen_refs.add(ref)
 
-            #  add a line to check which only passes 3. 4. and 10.
             out.append({
                 "exhibit_reference": ref,
                 "agreement_name": norm(a.get_text()),
@@ -404,35 +424,45 @@ def extract_exhibits(soup: BeautifulSoup, base_url):
     return out
 
 def get_exhibits_block(html_content):
-    pass
+    soup = prepare(html=html_content)
+    w = Walker(targets={}, contract=True)
+    target_node = soup.body if soup.body else soup
+    w.walk(target_node)
+    w.flush()
+    return w.out
+
+def fetch_and_parse(url, session):
+    try:
+        time.sleep(0.15)
+        response = session.get(url=url, timeout=30.0)
+        response.raise_for_status()
+        exhibit_html = response.text
+    except requests.RequestException as e :
+        log.warning("fetch failed %s: %s", url, e)
+        return
+    return get_exhibits_block(exhibit_html)
 
 
-def process_exhibits(html_content: str, base_url: str)-> list | None:
+def process_exhibits(html_content: str, base_url: str)-> list:
     soup = BeautifulSoup(html_content, "lxml")
     exhibits_metadata = extract_exhibits(soup, base_url=base_url)
+    INCLUDE = {"2", "3", "4", "10"}
+    exhibits_metadata = [ex for ex in exhibits_metadata if ex["exhibit_reference"].split(".")[0] in INCLUDE]
     agreement_blocks = []
-    for ex in exhibits_metadata:
-        url = ex['url']
+    with requests.Session() as session:
+        session.headers.update({
+            "User-Agent": f"{MY_NAME} {MY_EMAIL}"
+        })
+        cache = {}
+        for ex in exhibits_metadata:
+            url = ex['url']
+            if url not in cache or cache[url] is not None:
+                cache[url] = fetch_and_parse(url, session=session)
+            blocks = cache[url]
+            if not blocks:
+                continue
+            agreement_blocks.append({**ex, "blocks": blocks})
 
-        try:
-            time.sleep(0.15)
-            headers = {"User-Agent":f"{MY_NAME} {MY_EMAIL}"}
-            response = requests.get(url=url, headers=headers, timeout=30.0)
-            response.raise_for_status()
-            exhibit_html = response.text
-        except Exception:
-            continue
-
-        blocks = get_exhibits_block(exhibit_html)
-        if not blocks:
-            continue
-        data = {
-            "exhibit_reference": ex["exhibit_reference"],
-            "agreement_name": ex["agreement_name"],
-            "blocks": blocks
-        }
-
-        agreement_blocks.append(data)
     return agreement_blocks
 
 def section_markdown(blocks: list[Block]):
