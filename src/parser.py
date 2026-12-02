@@ -302,7 +302,7 @@ class Walker:
             return
         
         flags = [(b, i) for t, b, i in runs if t.strip() and t.strip() not in("®", "™", "℠", "©")]
-        if (lvl := classify(text, flags) or (contract_level(text=text) if self.contract else 0)):
+        if (lvl := (contract_level(text=text) if self.contract else 0) or classify(text, flags)):
             self.out.append(Block("heading", text, level=lvl))
             return
         if BULLET_RE.match(text):
