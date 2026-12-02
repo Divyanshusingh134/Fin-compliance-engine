@@ -30,6 +30,7 @@ S_RE = re.compile(r"font-style\s*:\s*(\w+)")
 FOOTER_RE = re.compile(r"^(?:.{0,80}\|\s*\d{4}\s+Form\s+(?:10|8)-[KQ]\s*\|\s*\d+\s*|table\s+of\s+contents)$", re.I)
 PAGENUM_RE = re.compile(r"^(?:page\s+)?-?\s*\d{1,4}\s*-?$", re.I)
 ARTICLE_RE = re.compile(r"^article\s+[IVXLC\d]+\b", re.I)
+
 SECTION_RE = re.compile(r"^(section\s+\d|\d{1,2}(\.\d{1,2})*\.?\s+[A-Z])", re.I)
 NUM_RE = re.compile(
     r"^\(?\$?\s*\d{1,3}(,\d{3})+(\.\d+)?\)?%?$"   
@@ -429,7 +430,8 @@ def get_exhibits_block(html_content):
     target_node = soup.body if soup.body else soup
     w.walk(target_node)
     w.flush()
-    return w.out
+    out = merge_pages(w.out)
+    return out
 
 def fetch_and_parse(url, session):
     try:
@@ -456,7 +458,7 @@ def process_exhibits(html_content: str, base_url: str)-> list:
         cache = {}
         for ex in exhibits_metadata:
             url = ex['url']
-            if url not in cache or cache[url] is not None:
+            if url not in cache or cache[url] is None:
                 cache[url] = fetch_and_parse(url, session=session)
             blocks = cache[url]
             if not blocks:
