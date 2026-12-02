@@ -102,10 +102,28 @@ async def insert_chunks(pool, chunks_data: list[tuple]) -> None:
 
 async def insert_agreements(pool, agreements_data: dict) -> str | None:
     INSERT_AGREEMENTS = """INSERT INTO agreements(
-    filing_id, agreement_name, agreement_type, effective_date, exhibit_reference)
-    VALUES($1, $2, $3, $4, $5)
+    filing_id, agreement_name, source_url, exhibit_reference)
+    VALUES($1, $2, $3, $4)
     ON CONFLICT(filing_id, exhibit_reference) DO NOTHING
     RETURNING agreement_id"""
 
     async with pool.acquire() as conn:
-        ...
+        logger.info("INSERTING DATA IN AGREEMENTS...")
+        return await conn.fetchval(
+            INSERT_AGREEMENTS,
+            agreements_data['filing_id'],
+            agreements_data['agreement_name'],
+            agreements_data['source_url'],
+            agreements_data['exhibit_reference']
+        )
+
+async def insert_agreement_chunks(pool, agreement_chunks_data: list[tuple]):
+    INSERT_AGREEMENT_CHUNKS = """INSERT INTO agreement_chunks(
+    filing_id, agreement_id, heading_path, chunk_index, raw_text, embedding, structured_data)
+    VALUES($1, $2, $3, $4, $5, $6, $7::jsonb)
+    ON CONFLICT (agreement_id, chunk_index) DO NOTHING
+    """
+
+    async with pool.acquire() as conn:
+        logger.info("INSERT INTO AGREEMENT CHUNKS...")
+        return await conn.executemany(INSERT_AGREEMENT_CHUNKS, agreement_chunks_data)
