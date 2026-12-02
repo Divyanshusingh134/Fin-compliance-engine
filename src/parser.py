@@ -28,6 +28,8 @@ YEAR_RE = re.compile(r"^(19|20)\d{2}$")
 W_RE = re.compile(r"font-weight\s*:\s*(\w+)")
 S_RE = re.compile(r"font-style\s*:\s*(\w+)")
 FOOTER_RE = re.compile(r"^(?:.{0,80}\|\s*\d{4}\s+Form\s+(?:10|8)-[KQ]\s*\|\s*\d+\s*|table\s+of\s+contents)$", re.I)
+DOC_WRAPPER_RE = re.compile(r"<document>.*?<text>\s*", re.I | re.S)
+TAIL_RE = re.compile(r"</text>\s*</document>.*$", re.I | re.S)
 PAGENUM_RE = re.compile(r"^(?:page\s+)?-?\s*\d{1,4}\s*-?$", re.I)
 ARTICLE_RE = re.compile(r"^article\s+[IVXLC\d]+\b", re.I)
 
@@ -240,6 +242,8 @@ class Walker:
         self.contract = contract
 
     def anchor(self, n, deep=True):
+        if not self.t:
+            return
         for n in ([n] + n.find_all(True) if deep else [n]):
             v = n.get("id") or n.get("name")
             if v in self.t:
@@ -269,9 +273,10 @@ class Walker:
                 self.table(ch)
                 continue
 
-            if ch.name in BLOCK:
+            has_blocks = ch.find(BLOCK + ['table']) is not None
+            if ch.name in BLOCK or has_blocks:
                 self.flush()
-                if ch.find(BLOCK + ['table']):
+                if has_blocks:
                     self.anchor(ch, deep=False)
                     self.walk(ch)
                     self.flush()
@@ -293,7 +298,7 @@ class Walker:
         if not text or FOOTER_RE.match(text):
             return
 
-        if not self.contract and PAGENUM_RE.match(text):
+        if PAGENUM_RE.match(text):
             return
         
         flags = [(b, i) for t, b, i in runs if t.strip() and t.strip() not in("®", "™", "℠", "©")]
@@ -386,6 +391,10 @@ def exhibit_tables(soup: BeautifulSoup)->list:
 
     return found
 
+def strip_sec_wrapper(html: str)->str:
+    html = DOC_WRAPPER_RE.sub("", html, count=1)
+    return TAIL_RE.sub("", html, count=1)
+
 
 def extract_exhibits(soup: BeautifulSoup, base_url):
     out = []
@@ -425,7 +434,7 @@ def extract_exhibits(soup: BeautifulSoup, base_url):
     return out
 
 def get_exhibits_block(html_content):
-    soup = prepare(html=html_content)
+    soup = prepare(strip_sec_wrapper(html=html_content))
     w = Walker(targets={}, contract=True)
     target_node = soup.body if soup.body else soup
     w.walk(target_node)
@@ -458,7 +467,7 @@ def process_exhibits(html_content: str, base_url: str)-> list:
         cache = {}
         for ex in exhibits_metadata:
             url = ex['url']
-            if url not in cache or cache[url] is None:
+            if url not in cache:
                 cache[url] = fetch_and_parse(url, session=session)
             blocks = cache[url]
             if not blocks:
