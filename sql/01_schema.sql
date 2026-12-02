@@ -10,10 +10,13 @@ CREATE TABLE IF NOT EXISTS filings(
     filing_date DATE NOT NULL, 
     fiscal_year INTEGER NOT NULL, 
     accession_no TEXT NOT NULL UNIQUE,
-    source_url TEXT NOT NULL
+    source_url TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'complete', 'failed')),
+    error_message TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX filings_indx ON filings(ticker, fiscal_year, form_type);
+CREATE INDEX IF NOT EXISTS filings_indx ON filings(ticker, fiscal_year, form_type);
 
 CREATE TABLE IF NOT EXISTS sections(
     section_id UUID PRIMARY KEY DEFAULT gen_random_uuid(), 
@@ -22,7 +25,7 @@ CREATE TABLE IF NOT EXISTS sections(
     item_no TEXT NOT NULL,
     item_title TEXT,
     word_count INTEGER,
-    CONSTRAINT uq_sections UNIQUE(filing_id, item_no)
+    CONSTRAINT uq_sections UNIQUE NULLS NOT DISTINCT(filing_id, part_no, item_no)
 );
 
 CREATE TABLE IF NOT EXISTS chunks(
@@ -39,16 +42,15 @@ CREATE TABLE IF NOT EXISTS chunks(
 );
 
 
-CREATE INDEX full_text_search ON chunks USING GIN(lexical_search);
-CREATE INDEX chunk_filing ON chunks(filing_id, chunk_index);
-CREATE INDEX cosine_similarity_search ON chunks USING hnsw(embedding vector_cosine_ops) WITH (m = 16, ef_construction= 64);
+CREATE INDEX IF NOT EXISTS full_text_search ON chunks USING GIN(lexical_search);
+CREATE INDEX IF NOT EXISTS chunk_filing ON chunks(filing_id, chunk_index);
+
 
 CREATE TABLE IF NOT EXISTS agreements(
     agreement_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     filing_id UUID NOT NULL REFERENCES filings(filing_id) ON DELETE CASCADE,
     agreement_name TEXT, 
-    agreement_type TEXT NOT NULL, 
-    effective_date DATE , 
+    source_url TEXT NOT NULL,
     exhibit_reference TEXT NOT NULL, 
     CONSTRAINT uq_agreements UNIQUE(filing_id, exhibit_reference)
 );
@@ -61,10 +63,10 @@ CREATE TABLE IF NOT EXISTS agreement_chunks(
     chunk_index INTEGER NOT NULL, 
     raw_text TEXT NOT NULL, 
     lexical_search tsvector GENERATED ALWAYS AS (to_tsvector('english', raw_text)) STORED, 
+    structured_data JSONB DEFAULT '{}'::jsonb,
     embedding vector(768),
     CONSTRAINT uq_agreements_chunks UNIQUE(agreement_id, chunk_index)
 );
 
-CREATE INDEX full_text_search_agreements ON agreement_chunks USING GIN(lexical_search);
-CREATE INDEX chunk_filing_agreements ON agreement_chunks(filing_id, chunk_index);
-CREATE INDEX cosine_similarity_search_agreements ON agreement_chunks USING hnsw(embedding vector_cosine_ops) WITH (m = 16, ef_construction= 64);
+CREATE INDEX IF NOT EXISTS full_text_search_agreements ON agreement_chunks USING GIN(lexical_search);
+CREATE INDEX IF NOT EXISTS chunk_filing_agreements ON agreement_chunks(filing_id, chunk_index);
