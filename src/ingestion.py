@@ -72,8 +72,6 @@ async def ingest_filing_data(pool, ticker: str):
             filing_date=f"{start_year}-01-01:{current_year}-12-31"
         )
         for filing in filing_collection:
-            # filing_date = cast(date, filing.filing_date)
-            # fiscal_year = filing_date.year
             fiscal_year = int(str(filing.filing_date).split('-')[0])
             actual_date_obj = datetime.strptime(str(filing.filing_date), "%Y-%m-%d").date()
             assert filing.document is not None
@@ -111,34 +109,6 @@ async def ingest_section_data(pool, filing_id: str, form:str, filing_obj):
 
         await ingest_chunks_data(pool=pool, filing_id=filing_id, section_ID=section_ID, item_no=item_no, data=data)
         
-        # raw_chunks = [c for c in data.get("chunks", []) if c.get("text", "").strip()]
-        # if not raw_chunks:
-        #     continue
-
-        # text_to_embed = [c['text'] for c in raw_chunks]
-
-        # embeddings = await embed(text_to_embed)
-        # if embeddings is None:
-        #     logger.error(f"Failed to embed chunks for {section_data['item_no']}")
-        #     continue
-        # chunks_batch = []
-        # for idx, (chunk_dict, emb) in enumerate(zip(raw_chunks, embeddings)):
-        #     heading_path = chunk_dict.get("heading_path")
-
-        #     structured_data_dict = chunk_dict.get("rows", {})
-        #     structured_data_json = json.dumps(structured_data_dict)
-
-        #     chunks_batch.append((
-        #         filing_id,
-        #         section_ID,
-        #         heading_path,
-        #         idx,
-        #         chunk_dict.get("text"),
-        #         emb,
-        #         structured_data_json
-        #     ))
-            
-        # await insert_chunks(pool=pool, chunks_data=chunks_batch)
 
 async def ingest_chunks_data(pool, filing_id, section_ID, item_no, data):
     raw_chunks = [c for c in data.get("chunks", []) if c.get('text', "").strip()]
