@@ -31,7 +31,7 @@ async def embed(texts: list[str], max_retries: int = 3)->list[list[float]] | Non
                 )
             )
             if response.embeddings is None:
-                logger.error(f"The API returned no embeddings")
+                logger.error(f"The API returned no embeddings"
                 raise RuntimeError
             
             embeddings = []
