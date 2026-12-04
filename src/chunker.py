@@ -1,5 +1,7 @@
+import re
 from parser import Block
 
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[!.?])\s+")
 class Chunker:
     def __init__(self, blocks:list[Block], max_words = 350):
         self.chunks = []
@@ -19,6 +21,35 @@ class Chunker:
         self.cur = []
         self.n = 0
 
+    def _add_paragraph(self, text: str):
+        w = len(text.split())
+        if w <= self.max_words:
+            if self.n + w > self.max_words:
+                self.flush()
+            self.cur.append(text)
+            self.n += w
+            return
+
+        self.flush()
+        sentences = []
+        for sent in SENTENCE_SPLIT_RE.split(text):
+            s_words =sent.split()
+
+            if len(s_words) <= self.max_words:
+                sentences.append(sent)
+            else:
+                for i in range(0, len(s_words), self.max_words):
+                    sentences.append(" ".join(s_words[i : i + self.max_words]))
+
+        for sent in sentences:
+            w = len(sent.split())
+            if self.n + w > self.max_words:
+                self.flush()
+
+            self.cur.append(sent)
+            self.n += w
+        self.flush()
+
 
     def walk(self):
 
@@ -34,12 +65,7 @@ class Chunker:
                 self.chunks.append({"type": "table", "heading_path": self.heading_path(), "text": self.heading_path() + "\n" + b.text, "rows": b.rows})
                 
             else:
-                w = len(b.text.split())
-                if self.n + w > self.max_words:
-                    self.flush()
-
-                self.cur.append(b.text)
-                self.n += w
+                self._add_paragraph(b.text)
         
         self.flush()
         return self.chunks
