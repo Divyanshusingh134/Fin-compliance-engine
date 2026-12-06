@@ -393,6 +393,9 @@ def merge_pages(blocks: list[Block]):
 def parse_filing(html: str):
     soup = prepare(html)
     toc = read_toc(soup)
+    if any(i and p is None for p, i, _ in toc):   # unknown Part: ToC path is unsafe
+        log.info("toc has items without a Part; using heading split")
+        toc = []
     targets = {t: (p, i) for p, i, t in toc}
     w = Walker(targets=targets, contract=False)
     w.walk(soup.body or soup)
