@@ -1,5 +1,5 @@
 import re
-from parser import Block, is_num, markdown_table
+from parser import Block, is_num, markdown_table, split_header
 
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[!.?])\s+")
 class Chunker:
@@ -67,19 +67,7 @@ class Chunker:
                 "rows": b.rows
             })
             return 
-
-        h = 0
-        while h < len(b.rows) - 1 and any(b.rows[h][1:]) and not any(is_num(c) for c in b.rows[h]):
-            h += 1
-
-        hdr = []
-        for r in b.rows[:h]:
-            if r not in hdr:
-                hdr.append(r)
-
-        header = hdr[-1] if hdr else [""] * len(b.rows[0])
-        caption = [" ".join(c for c in r if c) for r in hdr[:-1]]
-        body = b.rows[h:]
+        hdr, header, caption, body = split_header(b.rows)
 
         header_words = sum(len(c.split()) for c in header) + sum(len(c.split()) for c in caption)
         cur_rows = []
@@ -113,6 +101,7 @@ class Chunker:
     def walk(self):
         for b in self.blocks:
             if b.kind == "heading":
+                self.flush()
                 if b.level <= 3:
                     self.flush()
 

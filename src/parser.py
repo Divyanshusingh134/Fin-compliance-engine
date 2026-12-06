@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 
 HIDDEN_RE = re.compile(r"display\s*:\s*none", re.I)
 PART_RE = re.compile(r"^part\s+([ivx]+)\b", re.I)
-ITEM_RE = re.compile(r"^item\s+(\d{1,2}[a-c]?)\b", re.I)
+ITEM_RE = re.compile(r"^item\s+(\d{1,2}(?:\.\d{2}|[a-c])?)\b", re.I)
 BULLET_RE = re.compile(r"^[•▪◦]\s*")
 YEAR_RE = re.compile(r"^(19|20)\d{2}$")
 W_RE = re.compile(r"font-weight\s*:\s*(\w+)")
@@ -30,9 +30,10 @@ S_RE = re.compile(r"font-style\s*:\s*(\w+)")
 FOOTER_RE = re.compile(r"^(?:.{0,80}\|\s*\d{4}\s+Form\s+(?:10|8)-[KQ]\s*\|\s*\d+\s*|table\s+of\s+contents)$", re.I)
 DOC_WRAPPER_RE = re.compile(r"<document>.*?<text>\s*", re.I | re.S)
 TAIL_RE = re.compile(r"</text>\s*</document>.*$", re.I | re.S)
-PAGENUM_RE = re.compile(r"^(?:page\s+)?-?\s*\d{1,4}\s*-?$", re.I)
+PAGENUM_RE = re.compile(r"^(?:page\s+)?-?\s*\d{1,4}\.?\s*-?$", re.I)
 ARTICLE_RE = re.compile(r"^article\s+[IVXLC\d]+\b", re.I)
-
+PROSE_REF_RE = re.compile(r"\b(?:of\s+our|in\s+this|of\s+this|see\s+item)\b", re.I)
+INVISIBLE_RE = re.compile(r"[\u200b\u200c\u200d\ufeff\xad]")
 SECTION_RE = re.compile(r"^(section\s+\d|\d{1,2}(\.\d{1,2})*\.?\s+[A-Z])", re.I)
 NUM_RE = re.compile(
     r"^\(?\$?\s*\d{1,3}(,\d{3})+(\.\d+)?\)?%?$"   
@@ -57,6 +58,7 @@ class Block:
 
 
 def norm(s: str) -> str:
+    s = INVISIBLE_RE.sub("", s)
     return re.sub(r"\s+", " ", s).strip()
 
 # ---------------------------------------------------------------- 
@@ -88,6 +90,11 @@ def read_toc(soup: BeautifulSoup) -> list:
             continue  
         target = href[1:]
         txt = norm(a.get_text(""))
+        if txt.isdigit() and (tr := a.find_parent("tr")):
+            txt = norm(tr.get_text(" "))
+
+        if len(txt) > 150:
+            continue
 
         if m:=PART_RE.match(txt):
             part = m.group(1).upper()
@@ -177,6 +184,19 @@ def is_num(c):
     return c in DASH or (bool(NUM_RE.match(c)) and not YEAR_RE.match(c))
 def cell_text(td: Tag):
     return norm(td.get_text(""))
+
+
+def split_header(rows):
+    h = 0
+    while h < len(rows) - 1 and any(rows[h][1:]) and not any(is_num(c) for c in rows[h]):
+        h += 1
+    hdr = []
+    for r in rows[:h]:
+        if r not in hdr:
+            hdr.append(r)
+    header = hdr[-1] if hdr else [""] * len(rows[0])
+    caption = [" ".join(c for c in r if c) for r in hdr[:-1]]
+    return hdr, header, caption, rows[h:]
 
 def table_grid(table: BeautifulSoup):
     grid = []
@@ -316,28 +336,44 @@ class Walker:
         if not is_data_table(rows=rows):
             for r in rows:
                 text = " ".join(c for c in r if c)
-                if text and not FOOTER_RE.match(text):
-                    self.out.append(Block("para", text=text))
-            return 
-        h = 0
-        # Headers
-        while h < len(rows) - 1 and any(rows[h][1:]) and not any(is_num(c) for c in rows[h]):
-            h += 1
+                if not text or FOOTER_RE.match(text) or text.lower().startswith("table of contents"):
+                    continue
+                self.out.append(Block("para", text=text))
+            return
 
-        raw_hdr = rows[:h]
-        hdr = []
-        for r in raw_hdr:
-            if r not in hdr:
-                hdr.append(r)
-
-        header = hdr[-1] if hdr else [""] * len(rows[0])
-
-        caption = [" ".join(c for c in r if c) for r in hdr[:-1]]
-        body = rows[h:]
+        _, header, caption, body = split_header(rows)
         text = "\n".join(caption + [markdown_table(header=header, body=body)])
         self.out.append(Block("table", text=text, rows=rows))
 
 # ---------------------------------------------------------------- 
+def _split_by_headings(blocks: list[Block]):
+    sections = {}
+    curr_part = None
+    curr = None
+
+    for b in blocks: 
+        if b.kind in ("heading", "para") and len(b.text) < 120:
+            txt = b.text
+            if txt.upper() == "SIGNATURES":
+                curr = None
+                continue
+
+            if m := PART_RE.match(txt):
+                curr_part = m.group(1).upper()
+                curr = None
+                txt = norm(txt[m.end():].lstrip(".:-—– "))
+                if not txt:
+                    continue
+
+            if (m := ITEM_RE.match(txt)) and not PROSE_REF_RE.search(txt):
+                item = m.group(1).upper()
+                curr = (curr_part, item)
+                sections[curr] = []
+                continue
+        if curr is not None:
+            sections[curr].append(b)
+
+    return {k: v for k, v in sections.items() if v}
 
 def merge_pages(blocks: list[Block]):
     out, pb = [], False
@@ -361,20 +397,25 @@ def parse_filing(html: str):
     w = Walker(targets=targets, contract=False)
     w.walk(soup.body or soup)
     w.flush()
+    blocks = merge_pages(w.out)
+
+    if not targets:
+        return _split_by_headings(blocks)
+    
     sections = {}
     curr = None
-    for b in merge_pages(w.out):
+    for b in blocks:
         if b.kind == 'anchor':
             p, i = targets[b.text]
             curr = (p, i) if i else None
             if curr:
                 sections.setdefault(curr, [])
-        elif b.kind == "heading" and b.text.upper() == "SIGNATURES":
+        elif b.kind in ("heading", "para") and b.text.upper() == "SIGNATURES":
             curr = None
 
         elif curr:
             sections[curr].append(b)
-    return sections    
+    return sections or _split_by_headings(blocks)
 
 # ---------------------------------------------------------------- 
 def build_base_url(filing):
