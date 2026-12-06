@@ -1,5 +1,5 @@
 import re
-from parser import Block, is_num, markdown_table, split_header
+from parser import Block, markdown_table, split_header
 
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[!.?])\s+")
 class Chunker:
