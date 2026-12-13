@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 
 HIDDEN_RE = re.compile(r"display\s*:\s*none", re.I)
 PART_RE = re.compile(r"^part\s+([ivx]+)\b", re.I)
+PART_ONLY_RE = re.compile(r"^part\s+([ivx]+)\.?$", re.I)
 ITEM_RE = re.compile(r"^item\s+(\d{1,2}(?:\.\d{2}|[a-c])?)\b", re.I)
 BULLET_RE = re.compile(r"^[•▪◦]\s*")
 YEAR_RE = re.compile(r"^(19|20)\d{2}$")
@@ -96,7 +97,7 @@ def read_toc(soup: BeautifulSoup) -> list:
         if len(txt) > 150:
             continue
 
-        if m:=PART_RE.match(txt):
+        if (m := PART_ONLY_RE.match(txt)) and target not in seen:
             part = m.group(1).upper()
             toc.append((part, None, target))
         elif (m:= ITEM_RE.match(txt)) and target not in seen:
@@ -358,7 +359,7 @@ def _split_by_headings(blocks: list[Block]):
                 curr = None
                 continue
 
-            if m := PART_RE.match(txt):
+            if (m := PART_RE.match(txt)) and not PROSE_REF_RE.search(txt):
                 curr_part = m.group(1).upper()
                 curr = None
                 txt = norm(txt[m.end():].lstrip(".:-—– "))
@@ -368,12 +369,12 @@ def _split_by_headings(blocks: list[Block]):
             if (m := ITEM_RE.match(txt)) and not PROSE_REF_RE.search(txt):
                 item = m.group(1).upper()
                 curr = (curr_part, item)
-                sections[curr] = []
+                sections[curr] = [Block("heading", txt, level=2)]
                 continue
         if curr is not None:
             sections[curr].append(b)
 
-    return {k: v for k, v in sections.items() if v}
+    return {k: v for k, v in sections.items() if any(b.kind != "heading" for b in v)}
 
 def merge_pages(blocks: list[Block]):
     out, pb = [], False
@@ -394,9 +395,12 @@ def parse_filing(html: str):
     soup = prepare(html)
     toc = read_toc(soup)
     if any(i and p is None for p, i, _ in toc):   # unknown Part: ToC path is unsafe
-        log.info("toc has items without a Part; using heading split")
-        toc = []
-    targets = {t: (p, i) for p, i, t in toc}
+            log.info("toc has items without a Part; using heading split")
+            toc = []
+    targets = {}
+    for p, i, t in toc:
+        targets.setdefault(t, (p, i))
+
     w = Walker(targets=targets, contract=False)
     w.walk(soup.body or soup)
     w.flush()
